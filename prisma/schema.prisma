@@ -1,0 +1,206 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==============================
+// ENUMS — predefined allowed values
+// Using enums prevents typos like "adimn" instead of "admin"
+// ==============================
+
+enum Role {
+  ADMIN    // Can do everything: setup school, manage teachers
+  TEACHER  // Can enter scores for their assigned subjects
+}
+
+enum TermName {
+  FIRST
+  SECOND
+  THIRD
+}
+
+// ==============================
+// MODELS
+// ==============================
+
+model User {
+  id           String   @id @default(uuid())     // UUID is better than auto-increment for security
+  email        String   @unique                   // @unique creates a DB index automatically
+  passwordHash String                             // NEVER store plain passwords
+  role         Role     @default(TEACHER)
+  firstName    String
+  lastName     String
+  isActive     Boolean  @default(true)
+
+  // Foreign key — this user belongs to one school
+  schoolId     String
+  school       School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt          // Prisma auto-updates this on every save
+
+  @@map("users")   // The actual PostgreSQL table name (convention: plural snake_case)
+}
+
+model School {
+  id       String  @id @default(uuid())
+  name     String
+  address  String?                          // "?" means nullable (optional)
+  logoUrl  String?
+  phone    String?
+
+  // One school has many of these (one-to-many relationships)
+  users      User[]
+  sessions   AcademicSession[]
+  classRooms ClassRoom[]
+  students   Student[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("schools")
+}
+
+model AcademicSession {
+  id        String  @id @default(uuid())
+  name      String   // e.g. "2024/2025"
+  isCurrent Boolean @default(false)        // Only one session should be current
+
+  schoolId  String
+  school    School  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  terms     Term[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Composite unique: a school can't have two sessions with the same name
+  @@unique([schoolId, name])
+  @@map("academic_sessions")
+}
+
+model Term {
+  id        String   @id @default(uuid())
+  name      TermName                        // FIRST, SECOND, or THIRD
+  isCurrent Boolean  @default(false)
+  startDate DateTime?
+  endDate   DateTime?
+
+  sessionId String
+  session   AcademicSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  enrollments Enrollment[]
+  results     Result[]
+
+  // A session can only have one "FIRST" term, one "SECOND", etc.
+  @@unique([sessionId, name])
+  @@map("terms")
+}
+
+model ClassRoom {
+  id   String @id @default(uuid())
+  name String                              // "JSS1", "SS2A", etc.
+
+  schoolId String
+  school   School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  students    Student[]
+  subjects    Subject[]
+  enrollments Enrollment[]
+
+  @@unique([schoolId, name])              // Same school can't have two "JSS1" classes
+  @@map("class_rooms")
+}
+
+model Student {
+  id          String  @id @default(uuid())
+  firstName   String
+  lastName    String
+  admissionNo String
+
+  // Current class assignment
+  classRoomId String
+  classRoom   ClassRoom @relation(fields: [classRoomId], references: [id])
+
+  schoolId    String
+  school      School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  enrollments Enrollment[]
+  results     Result[]
+
+  // Admission number must be unique within a school
+  @@unique([schoolId, admissionNo])
+  // Index on schoolId speeds up "get all students for this school" queries
+  @@index([schoolId])
+  @@map("students")
+}
+
+model Subject {
+  id   String @id @default(uuid())
+  name String                              // "Mathematics", "English Language"
+
+  classRoomId String
+  classRoom   ClassRoom @relation(fields: [classRoomId], references: [id])
+
+  results Result[]
+
+  @@unique([classRoomId, name])
+  @@map("subjects")
+}
+
+model Enrollment {
+  id String @id @default(uuid())
+
+  studentId   String
+  student     Student   @relation(fields: [studentId], references: [id])
+
+  termId      String
+  term        Term      @relation(fields: [termId], references: [id])
+
+  classRoomId String
+  classRoom   ClassRoom @relation(fields: [classRoomId], references: [id])
+
+  // A student can only be enrolled once per term — composite unique
+  @@unique([studentId, termId])
+  @@map("enrollments")
+}
+
+model Result {
+  id      String @id @default(uuid())
+
+  // Score components (Nigerian standard: CA = 40, Exam = 60)
+  ca1     Float  @default(0)   // Continuous Assessment 1 (max 20)
+  ca2     Float  @default(0)   // Continuous Assessment 2 (max 20)
+  exam    Float  @default(0)   // Exam score (max 60)
+  total   Float  @default(0)   // Computed: ca1 + ca2 + exam
+  average Float  @default(0)   // For term average calculation
+  grade   String @default("")  // A1, B2, B3... F9 (WAEC scale)
+  remark  String @default("")  // Excellent, Very Good, etc.
+  position Int?               // Position in class (computed after all scores entered)
+
+  studentId String
+  student   Student @relation(fields: [studentId], references: [id])
+
+  subjectId String
+  subject   Subject @relation(fields: [subjectId], references: [id])
+
+  termId    String
+  term      Term    @relation(fields: [termId], references: [id])
+
+  // Composite unique: one result per student per subject per term
+  @@unique([studentId, subjectId, termId])
+
+  // Indexes for the most common queries
+  @@index([studentId, termId])     // "Get all results for student X in term Y"
+  @@index([termId, subjectId])     // "Get all results for subject X in term Y" (for positions)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("results")
+}
